@@ -22,19 +22,33 @@ object Ringer {
     private var stopper: Runnable? = null
     @Volatile var active = false; private set
     var onFinished: (() -> Unit)? = null
+    private var onWindow: ((Boolean) -> Unit)? = null
+    private var cycle: Runnable? = null
+    private var curCtx: Context? = null
+    private var curCfg: Config? = null
 
     private val alarmAttrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
 
-    fun start(ctx0: Context, cfg: Config, finished: (() -> Unit)? = null) {
+    fun start(ctx0: Context, cfg: Config, finished: (() -> Unit)? = null, window: ((Boolean) -> Unit)? = null) {
         val ctx = ctx0.applicationContext
         main.post {
             if (active) stopNow(false)
-            active = true; onFinished = finished
+            active = true; onFinished = finished; onWindow = window; curCtx = ctx; curCfg = cfg
             val useVib = cfg.vibrate || !cfg.sound          // 둘 다 꺼져 있으면 진동은 켜 줘요
             val useSound = cfg.sound
             if (useSound) startSound(ctx, cfg)
             if (useVib) startVibration(ctx, cfg)
             stopper = Runnable { stopNow(true) }.also { if (cfg.durationSec > 0) main.postDelayed(it, cfg.durationSec * 1000L) }
+            // 소리 사이에 쉬기: 4초 울리고 2.5초 쉬어요. 쉬는 틈에 "그만"을 들어요.
+            if (cfg.gapListen && window != null) {
+                lateinit var r: Runnable; var on = true
+                r = Runnable {
+                    if (!active) return@Runnable
+                    if (on) { on = false; try { player?.pause() } catch (e: Exception) { }; try { vib?.cancel() } catch (e: Exception) { }; window(true); main.postDelayed(r, 2500) }
+                    else { on = true; window(false); try { player?.start() } catch (e: Exception) { }; if (useVib) startVibration(ctx, cfg); main.postDelayed(r, 4000) }
+                }
+                cycle = r; main.postDelayed(r, 4000)
+            }
         }
     }
 
@@ -69,6 +83,7 @@ object Ringer {
 
     private fun stopNow(notify: Boolean) {
         stopper?.let { main.removeCallbacks(it) }; stopper = null
+        cycle?.let { main.removeCallbacks(it) }; cycle = null; onWindow = null
         try { player?.stop() } catch (e: Exception) { }
         try { player?.release() } catch (e: Exception) { }
         player = null

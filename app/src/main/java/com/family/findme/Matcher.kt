@@ -23,8 +23,9 @@ class Matcher(var targets: List<Target>, var stopWord: String, var sensitivity: 
     fun check(text: String): Hit? { val b = best(text) ?: return null; return if (b.similarity >= threshold()) b else null }
 
     // 멈춤 말(예: "그만")은 짧아서 조금 더 엄격하게 봐요
-    fun isStop(text: String): Boolean {
-        val w = stopWord.trim(); if (Jamo.normalize(w).length < 2) return false
-        return Jamo.similarity(w, text) >= 0.99 || (Jamo.normalize(w).length >= 4 && Jamo.similarity(w, text) >= 0.85)
+    fun stopWords(): List<String> = stopWord.split(',', '，', '、', '/', '\n').map { it.trim() }.filter { Jamo.normalize(it).length >= 2 }.take(4)
+    fun isStop(text: String): Boolean = stopWords().any { w ->
+        val s = Jamo.similarity(w, text)
+        s >= 0.99 || (Jamo.normalize(w).length >= 4 && s >= 0.85)
     }
 }

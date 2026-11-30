@@ -13,6 +13,12 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 
 // 화면이 꺼져 있어도 마이크로 계속 듣는 서비스예요. (알림 표시줄에 "듣는 중" 알림이 떠 있어야 안드로이드가 허용해요)
@@ -26,6 +32,8 @@ class ListenService : Service() {
         fun start(ctx: Context) { val i = Intent(ctx, ListenService::class.java); if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i) }
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, ListenService::class.java)) }
         fun reload() { instance?.reloadConfig() }
+        fun restartIfOn(ctx: Context) { if (instance != null) restart(ctx) }
+        fun restart(ctx: Context) { stop(ctx); android.os.Handler(Looper.getMainLooper()).postDelayed({ start(ctx) }, 900) }
     }
 
     private lateinit var cfg: Config
@@ -35,6 +43,7 @@ class ListenService : Service() {
     @Volatile private var detector: Detector? = null
     @Volatile private var rebuild = true
     private var vocab: Vocab? = null
+    private var shakeListener: SensorEventListener? = null
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -53,11 +62,18 @@ class ListenService : Service() {
         return START_STICKY
     }
 
-    fun reloadConfig() { cfg = Config(this); detector?.matcher?.let { m -> m.targets = cfg.targets(); m.stopWord = cfg.stopWord; m.sensitivity = cfg.sensitivity }; rebuild = true }
+    fun reloadConfig() { cfg = Config(this); detector?.matcher?.let { m -> m.targets = cfg.targets(); m.stopWord = cfg.stopWord; m.sensitivity = cfg.sensitivity }; detector?.personalMult = Personal.multFor(cfg.pSens); rebuild = true }
 
     // 인식 방식: 사전에 있는 낱말로만 된 문구는 "그 말만 알아들어라"고 좁혀서 훨씬 잘 알아듣게 해요. 사전에 없는 이름이 있으면 자유 인식으로 들어요.
     private fun applyMode(asr: VoskAsr) {
         val v = vocab; val targets = cfg.targets(); var grammar: String? = null; var desc: String
+        if (Ringer.active) {   // 울리는 동안에는 멈춤 말만 알아듣게 좁혀요 (사전에 없으면 그냥 들어요)
+            val stops = cfg.matcher().stopWords().map { Target("", it) }
+            val r = if (v != null && stops.isNotEmpty()) v.grammarFor(stops) else null
+            if (r?.json != null && r.usable.size == stops.size) grammar = r.json
+            try { asr.setGrammar(grammar) } catch (e: Throwable) { try { asr.setGrammar(null) } catch (e2: Throwable) { } }
+            Bus.mode = if (grammar != null) "멈춤 말만 듣는 중" else "멈춤 말 듣는 중 (자유 인식)"; return
+        }
         if (cfg.recog == 2) desc = "자유 인식"
         else if (v == null) desc = "자유 인식 (모델 사전을 읽지 못했어요)"
         else {
@@ -70,17 +86,26 @@ class ListenService : Service() {
     }
 
     private fun loop() {
-        var asr: VoskAsr? = null; var rec: AudioRecord? = null
+        var asr: Asr? = null; var rec: AudioRecord? = null
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "findme:listen").also { it.acquire() }   // 화면이 꺼져도 계속 듣게 해요
-            if (!ModelStore.ready(this)) { if (!ModelStore.bundled(this)) { Bus.set(State.ERROR, "음성 인식 모델이 앱에 들어 있지 않아요."); return }; ModelStore.unpack(this) { }; }
-            asr = VoskAsr(ModelStore.dir(this)); vocab = try { Vocab.load(ModelStore.dir(this)) } catch (e: Throwable) { null }; applyMode(asr); rebuild = false
-            val det = Detector(asr, cfg.matcher(), object : DetectorListener {
+            val model = if (cfg.usePersonal) PersonalStore.load(filesDir) else null
+            val useAsr = cfg.useAsr || model == null     // 내 목소리 등록이 없으면 글자 인식을 꼭 써요
+            if (useAsr) {
+                if (!ModelStore.ready(this)) { if (!ModelStore.bundled(this)) { Bus.set(State.ERROR, "음성 인식 모델이 앱에 들어 있지 않아요."); return }; ModelStore.unpack(this) { }; }
+                val v = VoskAsr(ModelStore.dir(this)); asr = v; vocab = try { Vocab.load(ModelStore.dir(this)) } catch (e: Throwable) { null }; applyMode(v)
+            } else { asr = NullAsr; Bus.mode = "내 목소리 등록만 사용 (글자 인식 꺼짐)" }
+            rebuild = false
+            val det = Detector(asr!!, cfg.matcher(), object : DetectorListener {
                 override fun onHeard(text: String, final: Boolean, best: Hit?) { Bus.add(Heard(System.currentTimeMillis(), text, final, best, false)) }
+                override fun onPersonal(percent: Int, matched: Boolean) { Bus.add(Heard(System.currentTimeMillis(), "🎙 내 목소리와 비교: 일치도 ${percent}%", true, null, false)) }
                 override fun onCalled(hit: Hit) { called(hit) }
                 override fun onStopWord() { Ringer.stop(this@ListenService) }
             })
+            if (model != null) det.fastEnd = true
+            det.personal = model; det.personalMult = Personal.multFor(cfg.pSens)
+            if (model != null && useAsr) Bus.mode = Bus.mode + " + 내 목소리 등록"
             detector = det
             val buf = ShortArray(1600)
             var zeros = 0; var failures = 0
@@ -92,7 +117,7 @@ class ListenService : Service() {
             rec = open()
             Bus.set(if (rec != null) State.LISTENING else State.ERROR, if (rec != null) "듣는 중이에요" else "마이크를 열지 못했어요")
             while (running) {
-                if (rebuild) { rebuild = false; applyMode(asr) }
+                if (rebuild) { rebuild = false; (asr as? VoskAsr)?.let { applyMode(it) } }
                 val r = rec
                 if (r == null) { Thread.sleep(3000); rec = open(); if (rec != null) Bus.set(State.LISTENING, "듣는 중이에요"); continue }
                 val n = r.read(buf, 0, buf.size)
@@ -101,14 +126,14 @@ class ListenService : Service() {
                 var mx = 0; for (i in 0 until n) { val a = Math.abs(buf[i].toInt()); if (a > mx) mx = a }
                 if (mx == 0) { zeros++; if (zeros == 60 && Bus.state == State.LISTENING) Bus.set(State.ERROR, "마이크 소리가 들어오지 않아요. 마이크 차단(개인정보 보호) 설정을 확인해 주세요.") } else { zeros = 0; if (Bus.state == State.ERROR && !Ringer.active) Bus.set(State.LISTENING, "듣는 중이에요") }
                 det.onAudio(buf, n)
-                Bus.db = det.gate.lastDb; Bus.speaking = det.gate.inSpeech
+                Bus.db = det.gate.lastDb; Bus.speaking = det.gate.inSpeech; Bus.thr = det.gate.speechThresholdDb()
             }
         } catch (e: Throwable) {
             Bus.set(State.ERROR, "오류가 났어요: " + (e.message ?: e.javaClass.simpleName))
         } finally {
             detector = null
             try { rec?.stop() } catch (e: Exception) { }; try { rec?.release() } catch (e: Exception) { }
-            try { asr?.close() } catch (e: Exception) { }
+            try { (asr as? VoskAsr)?.close() } catch (e: Exception) { }
             try { wake?.release() } catch (e: Exception) { }; wake = null
             running = false
         }
@@ -120,12 +145,29 @@ class ListenService : Service() {
         detector?.ringing = true
         try { val pm = getSystemService(Context.POWER_SERVICE) as PowerManager; @Suppress("DEPRECATION") pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "findme:screen").acquire(8000) } catch (e: Exception) { }
         notifyFound(hit.target.display)
-        Ringer.start(this, cfg) {
-            Ringer.restoreVolume(this); detector?.ringing = false; detector?.resetAfterRing()
+        detector?.setWindow(false)
+        Ringer.start(this, cfg, {
+            Ringer.restoreVolume(this); detector?.ringing = false; detector?.resetAfterRing(); stopShake(); rebuild = true
             (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(ID_FOUND)
             if (running) Bus.set(State.LISTENING, "듣는 중이에요")
-        }
+        }, { open -> detector?.setWindow(open) })
+        rebuild = true   // 멈춤 말만 알아듣게 바꿔요
+        if (cfg.shakeStop) startShake()
     }
+
+    // 폰을 집어서 세게 흔들면 멈춰요 (소리가 커도 되는 방법)
+    private fun startShake() {
+        try {
+            val sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager; val acc = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+            val sd = ShakeDetector()
+            val l = object : SensorEventListener {
+                override fun onSensorChanged(e: SensorEvent) { if (sd.onSample(e.values[0], e.values[1], e.values[2], System.currentTimeMillis())) Ringer.stop(this@ListenService) }
+                override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+            }
+            shakeListener = l; sm.registerListener(l, acc, SensorManager.SENSOR_DELAY_GAME, Handler(Looper.getMainLooper()))
+        } catch (e: Exception) { }
+    }
+    private fun stopShake() { try { shakeListener?.let { (getSystemService(Context.SENSOR_SERVICE) as SensorManager).unregisterListener(it) } } catch (e: Exception) { }; shakeListener = null }
 
     private fun channels() {
         if (Build.VERSION.SDK_INT < 26) return
@@ -145,7 +187,7 @@ class ListenService : Service() {
     }
 
     override fun onDestroy() {
-        running = false; Ringer.stop(this); Ringer.restoreVolume(this)
+        running = false; stopShake(); Ringer.stop(this); Ringer.restoreVolume(this)
         try { thread?.join(1500) } catch (e: Exception) { }
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(ID_FOUND)
         Bus.set(State.OFF); instance = null; super.onDestroy()

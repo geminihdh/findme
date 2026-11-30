@@ -32,6 +32,8 @@ class MainActivity : Activity() {
     private lateinit var pill: TextView; private lateinit var msg: TextView; private lateinit var mainBtn: TextView; private lateinit var ringBtn: TextView
     private lateinit var prog: ProgressBar; private lateinit var preview: TextView; private lateinit var soundBtn: TextView
     private lateinit var extrasBox: LinearLayout
+    private lateinit var pvStatus: TextView
+    private var enrolling = false
     @Volatile private var prep = -1
     private val tick = object : Runnable { override fun run() { refreshStatus(); handler.postDelayed(this, 600) } }
 
@@ -97,6 +99,20 @@ class MainActivity : Activity() {
         ph.addView(textButton("+ 다른 부르는 말 추가") { addExtra() })
         col.addView(ph, lp(MATCH, WRAP, 0f, 0, 0, 0, 14)); drawExtras(); updatePreview()
 
+        // ----- 내 목소리 등록 -----
+        val pv = card("내 목소리 등록 (추천)", "부르는 말을 내 목소리로 5번 녹음해 두면, 글자 인식이 잘 못 알아듣는 이름도 알아봐요. 멀리서 부르는 소리도 자동으로 같이 만들어 저장해요.")
+        pvStatus = tv("", 14.5f, C.INK, 1); pv.addView(pvStatus, lp(MATCH, WRAP, 0f, 0, 0, 0, 10))
+        pv.addView(hbox().apply {
+            addView(button("🎙️ 등록하기") { openEnroll() }, LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(button("삭제", false, true) { if (PersonalStore.exists(filesDir)) { PersonalStore.delete(filesDir); ListenService.restartIfOn(this@MainActivity); toast(this@MainActivity, "등록한 목소리를 지웠어요."); updatePersonal() } }, LinearLayout.LayoutParams(WRAP, WRAP).also { it.leftMargin = dp(8) })
+        })
+        pv.addView(row("내 목소리 등록 사용", "들리는 말을 등록한 내 목소리와 비교해요", switchView(cfg.usePersonal) { cfg.usePersonal = it; ListenService.restartIfOn(this) }), lp(MATCH, WRAP, 0f, 0, 12, 0, 8))
+        pv.addView(row("글자 인식도 같이 쓰기", "끄면 배터리를 덜 쓰고 빨리 시작해요. 대신 \"그만\" 같은 멈춤 말은 못 알아들어서 흔들기·버튼으로 멈춰요", switchView(cfg.useAsr) { cfg.useAsr = it; ListenService.restartIfOn(this) }), lp(MATCH, WRAP, 0f, 0, 0, 0, 10))
+        val psTxt = tv("", 14f, C.MUTED, 1); fun psLabel() { psTxt.text = "내 목소리 민감도 ${cfg.pSens} / 5  (" + listOf("아주 엄격", "엄격 · 추천", "보통", "민감", "아주 민감")[cfg.pSens - 1] + ")" }; psLabel()
+        pv.addView(psTxt); pv.addView(seek(4, cfg.pSens - 1) { p -> cfg.pSens = p + 1; psLabel(); ListenService.reload() }, lp(MATCH, WRAP, 0f, 0, 2, 0, 6))
+        pv.addView(tv("민감하게 하면 멀리서도 잘 알아듣지만, 다른 사람 이름을 부르는 비슷한 말에도 울릴 수 있어요.", 12.5f, C.MUTED).apply { setLineSpacing(0f, 1.2f) })
+        col.addView(pv, lp(MATCH, WRAP, 0f, 0, 0, 0, 14)); updatePersonal()
+
         // ----- 반응 -----
         val re = card("반응", "불렀을 때 폰이 어떻게 알려 줄지 정해요.")
         re.addView(row("진동", "진동으로 알려요", switchView(cfg.vibrate) { cfg.vibrate = it; ListenService.reload(); toast(this, if (!it && !cfg.sound) "진동과 소리가 모두 꺼지면 진동으로 울려요." else "저장했어요.") }), lp(MATCH, WRAP, 0f, 0, 0, 0, 8))
@@ -110,9 +126,12 @@ class MainActivity : Activity() {
         re.addView(tv("울리는 시간", 14f, C.MUTED, 1), lp(MATCH, WRAP, 0f, 0, 0, 0, 8))
         val dur = FlowLayout(this, 8, 8); fun drawDur() { dur.removeAllViews(); DURATIONS.forEach { d -> dur.addView(chip(d.second, cfg.durationSec == d.first) { cfg.durationSec = d.first; drawDur() }) } }; drawDur()
         re.addView(dur, lp(MATCH, WRAP, 0f, 0, 0, 0, 14))
-        val etStop = input("멈춤 말 (예: 그만)", cfg.stopWord, max = 10); watch(etStop) { cfg.stopWord = it }
-        re.addView(label("멈춤 말 (울리는 동안 이 말을 하면 멈춰요)")); re.addView(etStop, lp(MATCH, WRAP, 0f, 0, 0, 0, 6))
-        re.addView(tv("큰 소리로 울리는 동안에는 멈춤 말을 못 알아들을 수 있어요. 그땐 알림의 \"멈추기\"를 누르세요.", 12.5f, C.MUTED).apply { setLineSpacing(0f, 1.2f) })
+        re.addView(tv("멈추는 방법", 16f, C.INK, 1), lp(MATCH, WRAP, 0f, 0, 0, 0, 6))
+        re.addView(row("소리 사이에 쉬면서 듣기", "4초 울리고 2.5초 쉬어요. 쉬는 틈에 멈춤 말을 들어요 (노래가 크게 울리면 말을 못 알아들어서요)", switchView(cfg.gapListen) { cfg.gapListen = it }), lp(MATCH, WRAP, 0f, 0, 0, 0, 8))
+        re.addView(row("흔들면 멈추기", "폰을 집어서 세게 흔들면 멈춰요", switchView(cfg.shakeStop) { cfg.shakeStop = it }), lp(MATCH, WRAP, 0f, 0, 0, 0, 10))
+        val etStop = input("멈춤 말 (예: 그만, 멈춰)", cfg.stopWord, max = 30); watch(etStop) { cfg.stopWord = it }
+        re.addView(label("멈춤 말 (쉼표로 여러 개, 쉬는 틈에 말하면 멈춰요)")); re.addView(etStop, lp(MATCH, WRAP, 0f, 0, 0, 0, 6))
+        re.addView(tv("알림의 \"멈추기\" 버튼을 눌러도 멈춰요.", 12.5f, C.MUTED).apply { setLineSpacing(0f, 1.2f) })
         col.addView(re, lp(MATCH, WRAP, 0f, 0, 0, 0, 14))
 
         // ----- 인식 조절 -----
@@ -139,6 +158,64 @@ class MainActivity : Activity() {
         he.addView(button("🔋 절전 설정 열기", false) { openBattery() }, lp(MATCH, WRAP, 0f, 8, 0, 0, 0))
         col.addView(he)
         return sv
+    }
+
+    private fun updatePersonal() {
+        val m = PersonalStore.load(filesDir)
+        pvStatus.text = if (m == null) "아직 등록하지 않았어요." else "✅ 등록됨: \"${m.phrase}\" (내 목소리 ${m.near.size}개 + 멀리서 들리는 소리 ${m.far.size}개)"
+        pvStatus.setTextColor(if (m == null) C.MUTED else C.OK)
+    }
+
+    // ---------- 내 목소리 등록 화면 ----------
+    private fun openEnroll() {
+        if (enrolling) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_PERM + 100); return }
+        if (cfg.summary().isBlank()) { toast(this, "먼저 부르는 말을 입력해 주세요."); return }
+        enrolling = true; val wasOn = Bus.state != State.OFF
+        if (wasOn) { ListenService.stop(this); Bus.set(State.OFF) }   // 마이크를 같이 쓸 수 없어서 잠깐 꺼요
+        val phrase = cfg.summary(); val nm = cfg.name.ifBlank { "폰아" }
+        val prompts = ArrayList<Pair<String, Boolean>>()   // (말, 부르는 말인지)
+        repeat(5) { prompts.add(phrase to true) }
+        prompts.add((if (nm.startsWith("엄마")) "아빠 " else "엄마 ") + cfg.phrase to false); prompts.add("$nm 어디 갔니" to false); prompts.add(cfg.phrase to false)
+        val pos = ArrayList<ShortArray>(); val neg = ArrayList<ShortArray>(); var step = 0; var busy = false
+        val sh = Sheet(this, "내 목소리 등록", tall = true)
+        val head = tv("", 13.5f, C.MUTED).apply { setLineSpacing(0f, 1.25f) }; sh.body.addView(head, lp(MATCH, WRAP, 0f, 0, 0, 0, 10))
+        val say = tv("", 24f, C.PRIMARY_DARK, 2).apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(18), dp(12), dp(18)); fill(C.PRIMARY_SOFT, 18) }; sh.body.addView(say, lp(MATCH, WRAP, 0f, 0, 0, 0, 10))
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 60; progressTintList = ColorStateList.valueOf(C.PRIMARY) }; sh.body.addView(bar, lp(MATCH, 8, 0f, 0, 0, 0, 10))
+        val info = tv("", 14.5f, C.INK, 1).apply { setLineSpacing(0f, 1.25f) }; sh.body.addView(info, lp(MATCH, WRAP, 0f, 0, 0, 0, 10))
+        val rec = Recorder()
+        lateinit var recBtn: TextView
+        fun finish() {
+            say.text = "저장하는 중…"; info.text = "멀리서 들리는 소리를 만들고 있어요. 몇 초 걸려요."; recBtn.visibility = View.GONE
+            Thread {
+                val rep = Personal.build(phrase, pos, neg) { m -> runOnUiThread { info.text = m } }
+                runOnUiThread {
+                    if (rep.model != null) { PersonalStore.save(filesDir, rep.model); cfg.usePersonal = true }
+                    say.text = if (rep.model != null) (if (rep.ok) "등록 완료!" else "등록했어요 (주의)") else "등록하지 못했어요"; info.text = rep.message + (if (rep.model != null) "\n이제 \"듣기 시작\"을 누르고 불러 보세요. 잘 안 되면 민감도를 올리거나 다시 등록해 보세요." else "")
+                    updatePersonal(); enrolling = false
+                    sh.footer.removeAllViews(); sh.footer.addView(button("닫기") { sh.dismiss() }, LinearLayout.LayoutParams(MATCH, WRAP))
+                }
+            }.start()
+        }
+        fun show() {
+            val (text, isPos) = prompts[step]
+            head.text = if (isPos) "① 조용한 곳에서 평소 부르듯이 아래 말을 또박또박 말해 주세요. (${step + 1} / 5)\n폰은 평소 놓아 둘 거리(팔 길이쯤)에 두고 하세요." else "② 이번에는 일부러 비슷하지만 다른 말이에요. 잘못 울리는 걸 막는 데 써요. (${step - 4} / 3)"
+            say.text = "\"$text\""; info.text = "버튼을 누르고 말해 주세요."
+        }
+        recBtn = button("🎙️ 녹음하기") {
+            if (busy) return@button; busy = true; recBtn.text = "듣는 중… 말해 주세요"; info.text = ""
+            rec.record({ db, sp -> bar.progress = (db + 60).toInt().coerceIn(0, 60) }) { pcm, msg ->
+                busy = false; recBtn.text = "🎙️ 녹음하기"; bar.progress = 0
+                if (pcm == null) info.text = "⚠️ $msg" else {
+                    if (prompts[step].second) pos.add(pcm) else neg.add(pcm)
+                    info.text = "✅ $msg"; step++
+                    if (step >= prompts.size) finish() else show()
+                }
+            }
+        }
+        sh.footer.addView(recBtn, LinearLayout.LayoutParams(MATCH, WRAP))
+        sh.onClose = { rec.cancel(); enrolling = false; if (wasOn) ListenService.start(this) }
+        show(); sh.show()
     }
 
     private fun updatePreview() { val s = cfg.summary(); preview.text = if (s.isBlank()) "이름이나 문장을 입력해 주세요." else "\"$s?\" 라고 불러 보세요" }
@@ -181,6 +258,7 @@ class MainActivity : Activity() {
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_PERM + 100) { if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) openEnroll() else toast(this, "마이크 권한이 있어야 등록할 수 있어요."); return }
         if (requestCode != REQ_PERM) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) toggleListen()
         else toast(this, "마이크 권한이 있어야 들을 수 있어요. 폰 설정 → 앱 → 어디 있니 → 권한에서 마이크를 허용해 주세요.")
@@ -240,7 +318,7 @@ class MainActivity : Activity() {
         val modeTv = tv("", 12.5f, C.PRIMARY_DARK, 1); s.body.addView(modeTv, lp(MATCH, WRAP, 0f, 0, 0, 0, 10))
         val list = vbox(); s.body.addView(list)
         val t = object : Runnable { override fun run() {
-            bar.progress = (Bus.db + 60).toInt().coerceIn(0, 60); modeTv.text = if (Bus.mode.isEmpty()) "" else "지금 방식: " + Bus.mode
+            bar.progress = (Bus.db + 60).toInt().coerceIn(0, 60); modeTv.text = (if (Bus.mode.isEmpty()) "" else "지금 방식: " + Bus.mode + "\n") + (if (Bus.state == State.OFF) "" else "소리 크기 %.0fdB · 말소리로 인정하는 기준 %.0fdB".format(Bus.db, Bus.thr))
             list.removeAllViews()
             val items = Bus.recent().filter { it.final || it.called }.reversed()
             if (Bus.state == State.OFF) list.addView(tv("듣기가 꺼져 있어요. 먼저 \"듣기 시작\"을 눌러 주세요.", 14f, C.MUTED))

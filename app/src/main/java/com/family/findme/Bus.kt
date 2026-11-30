@@ -10,6 +10,7 @@ object Bus {
     @Volatile var mode = ""
     @Volatile var db = -90.0
     @Volatile var speaking = false
+    @Volatile var thr = -54.0
     private val heard = ArrayList<Heard>()
     @Synchronized fun add(h: Heard) { heard.add(h); while (heard.size > 40) heard.removeAt(0) }
     @Synchronized fun recent(): List<Heard> = heard.toList()

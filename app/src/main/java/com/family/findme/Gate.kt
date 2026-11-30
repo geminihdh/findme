@@ -7,7 +7,7 @@ sealed class Cmd {
     object End : Cmd()                       // 한 구간이 끝났어요
 }
 
-class Gate(private val frameSamples: Int = 320 /* 20ms */, private val hangoverFrames: Int = 40, private val preRollFrames: Int = 15, private val maxFrames: Int = 600) {
+class Gate(private val frameSamples: Int = 320 /* 20ms */, private val hangoverFrames: Int = 30, private val preRollFrames: Int = 15, private val maxFrames: Int = 600) {
     private val ring = ArrayDeque<ByteArray>()
     private var speaking = false
     private var loud = 0
@@ -23,7 +23,7 @@ class Gate(private val frameSamples: Int = 320 /* 20ms */, private val hangoverF
         return 20.0 * Math.log10(Math.sqrt(s / Math.max(1, n)) + 1e-9)
     }
     private fun bytes(f: ShortArray, n: Int): ByteArray { val b = ByteArray(n * 2); for (i in 0 until n) { b[2 * i] = (f[i].toInt() and 0xFF).toByte(); b[2 * i + 1] = ((f[i].toInt() shr 8) and 0xFF).toByte() }; return b }
-    fun speechThresholdDb(): Double = Math.max(noiseDb + 10.0, -46.0)
+    fun speechThresholdDb(): Double = Math.max(noiseDb + 9.0, -54.0)
 
     // 마이크에서 온 소리 조각을 계속 넣어 주세요. 20ms 단위로 잘라서 처리해요.
     fun push(pcm: ShortArray, n: Int, out: (Cmd) -> Unit) {
