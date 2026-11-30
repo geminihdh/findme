@@ -1,0 +1,49 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+    namespace = "com.family.findme"
+    compileSdk = 36
+
+    // 매번 같은 서명으로 만들어서, 이미 설치한 앱 위에 그대로 덮어 설치(업데이트)할 수 있게 해요.
+    signingConfigs {
+        debug {
+            storeFile file('../signing/findme.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+
+    defaultConfig {
+        applicationId "com.family.findme"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = (System.getenv("BUILD_NUMBER") ?: "1").toInteger()
+        versionName = "1." + (System.getenv("BUILD_NUMBER") ?: "0")
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }   // 요즘 폰(64비트)과 옛 폰(32비트)만 넣어서 용량을 줄여요
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+dependencies {
+    // 오프라인 음성 인식(Vosk). 모델(한국어)은 GitHub 빌드가 받아서 앱에 넣어요.
+    implementation 'net.java.dev.jna:jna:5.13.0@aar'
+    implementation 'com.alphacephei:vosk-android:0.3.47'
+}
