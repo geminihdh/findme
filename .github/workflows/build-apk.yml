@@ -1,0 +1,85 @@
+# 안드로이드 설치 파일(APK)을 GitHub에서 무료로 만들어 줘요.
+# 파일을 올리면 자동으로 시작되고, Actions 탭에서 "Run workflow"로 다시 만들 수도 있어요.
+# 끝나면 저장소 오른쪽의 Releases에 find-me.apk 가 올라와요.
+name: APK 만들기
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - 'signing/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # 한국어 음성 인식 모델(Vosk, 무료·Apache 2.0, 약 90MB)을 받아서 앱 안에 넣어요. 한 번 받으면 다음부터는 저장해 둔 것을 써요.
+      - name: 모델 저장해 둔 것 불러오기
+        id: modelcache
+        uses: actions/cache@v4
+        with:
+          path: vosk-model-small-ko-0.22.zip
+          key: vosk-model-small-ko-0.22
+
+      - name: 한국어 음성 인식 모델 받기
+        if: steps.modelcache.outputs.cache-hit != 'true'
+        run: |
+          for url in \
+            https://alphacephei.com/vosk/models/vosk-model-small-ko-0.22.zip \
+            https://huggingface.co/rhasspy/vosk-models/resolve/main/ko/vosk-model-small-ko-0.22.zip ; do
+            echo "받는 중: $url"
+            if curl -L --fail --retry 3 --connect-timeout 30 -o vosk-model-small-ko-0.22.zip "$url" && unzip -tq vosk-model-small-ko-0.22.zip; then break; fi
+            rm -f vosk-model-small-ko-0.22.zip
+          done
+          test -s vosk-model-small-ko-0.22.zip
+
+      - name: 모델을 앱에 넣기
+        run: |
+          rm -rf model_tmp && mkdir -p model_tmp app/src/main/assets
+          unzip -q vosk-model-small-ko-0.22.zip -d model_tmp
+          rm -rf app/src/main/assets/model-ko
+          mv model_tmp/* app/src/main/assets/model-ko
+          ls app/src/main/assets/model-ko
+          test -f app/src/main/assets/model-ko/am/final.mdl
+
+      - name: APK 만들기
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+
+      - name: 파일 이름 정리
+        run: cp app/build/outputs/apk/debug/app-debug.apk find-me.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: find-me-apk
+          path: find-me.apk
+
+      - name: Releases에 올리기 (로그인 없이 받을 수 있는 링크가 생겨요)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: 어디 있니? APK (빌드 ${{ github.run_number }})
+          body: |
+            안드로이드 폰에 설치하는 파일이에요.
+            아래 find-me.apk 를 받아서 설치하세요.
+          files: find-me.apk
